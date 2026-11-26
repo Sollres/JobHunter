@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getOffer, rescoreOffer, saveLetter, setStatus, streamLetter } from '../api'
-import { STATUTS, tier } from '../constants'
+import { FROM_ALERTS, SOURCES, STATUTS, tier } from '../constants'
 
 const slug = (t) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)
 
@@ -102,6 +102,7 @@ export default function OfferDrawer({ fp, onClose, onChanged, notify, llmDown, o
               <div className="dr-t">
                 <h2>{o.title}</h2>
                 <div className="meta">{[o.company, o.location, o.contract, o.salary].filter(Boolean).join(' · ')}</div>
+                {SOURCES[o.source] && <div className="meta">Trouvée via {SOURCES[o.source]}</div>}
               </div>
               <button className="x" onClick={close} aria-label="Fermer">×</button>
             </header>
@@ -112,7 +113,7 @@ export default function OfferDrawer({ fp, onClose, onChanged, notify, llmDown, o
                 </select>
                 {o.url && <a className="lnk" href={o.url} target="_blank" rel="noopener noreferrer">Ouvrir l'offre</a>}
                 <button className="btn ghost sm" onClick={rescore} disabled={rescoring || !o.description || llmDown}
-                  title={!o.description ? 'Description non conservée pour cette offre' : llmDown ? "L'IA ne répond pas" : 'Refaire noter cette offre avec ton CV et tes critères actuels'}>
+                  title={!o.description ? 'Pas de description enregistrée pour cette offre' : llmDown ? "L'IA ne répond pas" : 'Refaire noter cette offre avec ton CV et tes critères actuels'}>
                   {rescoring ? 'Analyse…' : 'Re-noter'}
                 </button>
               </div>
@@ -129,7 +130,9 @@ export default function OfferDrawer({ fp, onClose, onChanged, notify, llmDown, o
 
               {tab === 'desc' && (o.description
                 ? <div className="desc">{o.description}</div>
-                : <p className="hint">La description complète n'a pas été conservée pour cette offre (analysée avant cette mise à jour). Elle est enregistrée pour toutes les nouvelles recherches.</p>)}
+                : <p className="hint">{FROM_ALERTS.includes(o.source)
+                  ? `La page ${SOURCES[o.source]} de cette offre ne contenait pas de description lisible : l'IA l'a notée sur le titre, l'entreprise et le lieu seulement. Ouvre l'offre pour la lire en entier.`
+                  : "La description complète n'a pas été conservée pour cette offre (analysée avant cette mise à jour). Elle est enregistrée pour toutes les nouvelles recherches."}</p>)}
 
               {tab === 'letter' && (
                 <div className="letter">

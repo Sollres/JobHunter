@@ -6,4 +6,5 @@ dependencies:
   - requests
   - pyyaml
   - python-dotenv
+  - beautifulsoup4
   - streamlit

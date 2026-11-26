@@ -10,7 +10,7 @@ export default function Settings({ config, onSaved, notify, checks, checking, on
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
-    if (config) setF({ ...config, departements: config.departements.join(', '), contract_types: config.contract_types.join(', '), ft_client_secret: '', llm_api_key: '' })
+    if (config) setF({ ...config, departements: config.departements.join(', '), contract_types: config.contract_types.join(', '), ft_client_secret: '', llm_api_key: '', imap_password: '' })
   }, [config])
 
   if (!f) return <p className="sub">Chargement des réglages…</p>
@@ -50,6 +50,33 @@ export default function Settings({ config, onSaved, notify, checks, checking, on
               <input id="llmk" type="password" value={f.llm_api_key} autoComplete="new-password" onChange={set('llm_api_key')}
                 placeholder={config.llm_key_set ? 'Enregistrée, laisse vide pour la garder' : 'Inutile avec Ollama'} />
             </div>
+          </div>
+          <div className="subsec">
+            <label className="check">
+              <input type="checkbox" checked={f.email_alerts_enabled} onChange={(e) => setF({ ...f, email_alerts_enabled: e.target.checked })} />
+              Lire aussi mes alertes emploi LinkedIn et HelloWork reçues par email
+            </label>
+            {f.email_alerts_enabled && (
+              <>
+                <div className="grid" style={{ marginTop: 14 }}>
+                  <div>
+                    <label htmlFor="imu">Adresse de la boîte mail (Gmail)</label>
+                    <input id="imu" type="email" value={f.imap_user} autoComplete="off" spellCheck="false" onChange={set('imap_user')} />
+                  </div>
+                  <div>
+                    <label htmlFor="imp">Mot de passe d'application</label>
+                    <input id="imp" type="password" value={f.imap_password} autoComplete="new-password" onChange={set('imap_password')}
+                      placeholder={config.imap_password_set ? 'Enregistré, laisse vide pour le garder' : 'Colle le mot de passe de 16 lettres'} />
+                  </div>
+                </div>
+                <p className="hint">
+                  Pas ton mot de passe Gmail : un mot de passe d'application, à créer sur myaccount.google.com/apppasswords
+                  (validation en deux étapes requise). La boîte est lue en lecture seule : tes emails ne sont ni modifiés
+                  ni marqués comme lus. Seules les alertes de jobalerts-noreply@linkedin.com et
+                  notification@emails.hellowork.com sont ouvertes.
+                </p>
+              </>
+            )}
           </div>
           <p className="hint" style={{ marginBottom: 12 }}>Enregistre d'abord les réglages, puis vérifie les connexions :</p>
           <Checks checks={checks} loading={checking} onRecheck={onRecheck} />

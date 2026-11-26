@@ -1,4 +1,4 @@
-import { STATUTS, tier } from '../constants'
+import { SOURCES, STATUTS, tier } from '../constants'
 
 export default function OfferCard({ offer: o, onStatus, onOpen }) {
   const link = o.url && <a href={o.url} target="_blank" rel="noopener noreferrer">Ouvrir l'offre</a>
@@ -10,6 +10,7 @@ export default function OfferCard({ offer: o, onStatus, onOpen }) {
         <div className="meta">{[o.company, o.location, o.contract, o.salary].filter(Boolean).join(' · ')}</div>
         {o.resume && <p className="res">{o.resume}</p>}
         <div className="tags">
+          {SOURCES[o.source] && <span className="tag src">{SOURCES[o.source]}</span>}
           {o.points_forts.map((t) => <span key={'p' + t} className="tag ok">{t}</span>)}
           {o.manques.map((t) => <span key={'m' + t} className="tag ko">{t}</span>)}
           {o.has_letter && <span className="tag let">Lettre prête</span>}

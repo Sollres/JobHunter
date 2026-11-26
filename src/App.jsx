@@ -40,7 +40,7 @@ export default function App() {
   useEffect(() => {
     const onFocus = () => {
       const c = checksRef.current
-      if (c && (c.ft.state !== 'ok' || c.llm.state !== 'ok')) refreshChecks()
+      if (c && [c.ft, c.llm, c.imap].some((x) => x && x.state !== 'ok' && x.state !== 'off')) refreshChecks()
     }
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)

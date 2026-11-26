@@ -43,6 +43,7 @@
       "dist/**",
       "bridge.py",
       "jobhunter.py",
+      "alerts.py",
       "config.yaml",
       "cv.txt",
       "package.json",

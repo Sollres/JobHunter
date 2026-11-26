@@ -49,3 +49,11 @@ llm:
   delay_seconds: 4
   base_url: http://localhost:11434/v1
   model: qwen2.5:7b
+email_alerts:
+  enabled: false
+  imap_host: imap.gmail.com
+  folder: INBOX
+  since_days: 7
+  senders:
+  - jobalerts-noreply@linkedin.com
+  - notification@emails.hellowork.com

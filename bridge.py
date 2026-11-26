@@ -38,8 +38,13 @@ def split(text):
     return [x.strip() for x in (text or "").split(";") if x.strip()]
 
 
+def source_of(fp):
+    """« linkedin:123 » -> « linkedin ». Les anciennes empreintes (titre|entreprise) n'ont pas de source."""
+    return fp.split(":", 1)[0] if ":" in fp else ""
+
+
 def public(o):
-    return {"fp": o["fp"], "score": o["score"], "title": o["title"], "company": o["company"],
+    return {"fp": o["fp"], "source": source_of(o["fp"]), "score": o["score"], "title": o["title"], "company": o["company"],
             "location": o["location"], "url": o["url"], "resume": o["resume"],
             "points_forts": o["points_forts"], "manques": o["manques"], "status": "à voir"}
 
@@ -50,7 +55,7 @@ LIGHT = ("fp, score, title, company, location, status, resume, points_forts, man
 
 def to_offer(r):
     d = dict(r)
-    d.update(status=d.get("status") or "à voir", points_forts=split(d.get("points_forts")),
+    d.update(status=d.get("status") or "à voir", source=source_of(d["fp"]), points_forts=split(d.get("points_forts")),
              manques=split(d.get("manques")))
     for k in ("has_letter", "has_description"):
         if k in d:
@@ -150,7 +155,9 @@ def config_view():
             "max_scored_per_run": int(c.get("max_scored_per_run", 60)),
             "max_age_days": int(c.get("max_age_days", 7)), "cv": jh.CV,
             "ft_client_id": os.getenv("FT_CLIENT_ID", ""), "ft_secret_set": bool(os.getenv("FT_CLIENT_SECRET")),
-            "llm_key_set": bool(os.getenv("LLM_API_KEY")), "llm_base_url": c["llm"]["base_url"]}
+            "llm_key_set": bool(os.getenv("LLM_API_KEY")), "llm_base_url": c["llm"]["base_url"],
+            "email_alerts_enabled": bool((c.get("email_alerts") or {}).get("enabled")),
+            "imap_user": os.getenv("IMAP_USER", ""), "imap_password_set": bool(os.getenv("IMAP_PASSWORD"))}
 
 
 def cmd_config_get(_):
@@ -158,9 +165,9 @@ def cmd_config_get(_):
 
 
 def save_env(values):
-    """Écrit dans .env les clés fournies. Un secret vide = on garde l'ancien ; l'identifiant, lui, peut être vidé."""
+    """Écrit dans .env les clés fournies. Un secret vide = on garde l'ancien ; les identifiants, eux, peuvent être vidés."""
     todo = {k: str(v).strip() for k, v in values.items()
-            if v is not None and (str(v).strip() or k == "FT_CLIENT_ID")}
+            if v is not None and (str(v).strip() or k in ("FT_CLIENT_ID", "IMAP_USER"))}
     if any("\n" in v or "\r" in v for v in todo.values()):
         raise ValueError("Une clé ne peut pas contenir de retour à la ligne")
     if not todo:
@@ -182,8 +189,11 @@ def cmd_config_set(_):
     cfg.update(keywords=lst("keywords"), departements=lst("departements"), contract_types=lst("contract_types"),
                criteria=str(p["criteria"]), min_score=max(0, min(10, int(p["min_score"]))))
     cfg["llm"]["model"] = str(p["model"]).strip()
+    if "email_alerts_enabled" in p:
+        cfg.setdefault("email_alerts", {})["enabled"] = bool(p["email_alerts_enabled"])
     save_env({"FT_CLIENT_ID": p.get("ft_client_id"), "FT_CLIENT_SECRET": p.get("ft_client_secret"),
-              "LLM_API_KEY": p.get("llm_api_key")})
+              "LLM_API_KEY": p.get("llm_api_key"), "IMAP_USER": p.get("imap_user"),
+              "IMAP_PASSWORD": p.get("imap_password")})
     yaml.safe_dump(cfg, open("config.yaml", "w", encoding="utf-8"), allow_unicode=True, sort_keys=False)
     open("cv.txt", "w", encoding="utf-8").write(str(p["cv"]))
     jh.load_settings()
@@ -233,8 +243,23 @@ def check_llm():
     return {"state": "bad", "message": f"Modèle « {model} » introuvable" + (f" : ollama pull {model}" if local else "")}
 
 
+def check_imap():
+    """Vérifie la connexion à la boîte mail (connexion + ouverture du dossier, aucun email lu)."""
+    cfg = jh.CFG.get("email_alerts") or {}
+    if not cfg.get("enabled"):
+        return {"state": "off", "message": "Alertes email désactivées"}
+    import alerts  # import tardif : BeautifulSoup n'est requis que si la source est activée
+    try:
+        alerts.imap_connect(cfg, timeout=8).logout()
+    except alerts.ImapError as e:
+        return {"state": "bad", "message": str(e)}
+    except OSError:
+        return {"state": "unknown", "message": "Serveur de la boîte mail injoignable (pas de réseau ?)"}
+    return {"state": "ok", "message": "Boîte mail connectée"}
+
+
 def cmd_check(_):
-    emit({"ft": check_ft(), "llm": check_llm()})
+    emit({"ft": check_ft(), "llm": check_llm(), "imap": check_imap()})
 
 
 def cmd_run(a):

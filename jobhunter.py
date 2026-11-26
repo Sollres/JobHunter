@@ -6,13 +6,17 @@ import os
 import re
 import sqlite3
 import time
+import unicodedata
+from collections import Counter
 from datetime import datetime
 
 import requests
 import yaml
 from dotenv import load_dotenv
 
-load_dotenv()
+# .env du dossier courant (= dossier de données, comme config.yaml et cv.txt). Sans chemin, load_dotenv()
+# remonterait depuis le dossier du code et chargerait les vraies clés du projet, même dans les tests.
+load_dotenv(os.path.join(os.getcwd(), ".env"))
 CFG = {}
 CV = ""
 
@@ -122,6 +126,19 @@ def fetch_adzuna():
     return offers
 
 
+def fetch_email_alerts(log=print):
+    """Offres lues dans les alertes email (LinkedIn, HelloWork), si la source est activée dans config.yaml."""
+    cfg = CFG.get("email_alerts") or {}
+    if not cfg.get("enabled"):
+        return []
+    try:
+        import alerts  # import tardif : BeautifulSoup n'est requis que si la source est activée
+    except ImportError as e:
+        log(f"⚠️ Alertes email ignorées : {e}. Mets l'environnement à jour : conda env update -f environment.yml")
+        return []
+    return alerts.fetch_email_alerts(cfg, log)
+
+
 # ---------- 2. Filtre + dédoublonnage ----------
 def fingerprint(o):
     """Identifiant stable d'une offre : « source:id » (unique côté API). À défaut d'id, titre + entreprise."""
@@ -144,9 +161,29 @@ def init_db():
     return db
 
 
-def prefilter(offers, db):
+GENDER = re.compile(r"\b(?:[hfmnxd]|nb)(?: (?:[hfmnxd]|nb))+\b")  # « h f », « f h x », « h f nb »…
+
+
+def same_job_key(title, company):
+    """Clé « même poste » entre sources : titre + entreprise normalisés (casse, accents, ponctuation,
+    mentions H/F). None si l'entreprise est inconnue : trop d'offres anonymes partagent le même titre."""
+    def norm(s):
+        s = unicodedata.normalize("NFKD", (s or "").lower())
+        s = re.sub(r"\W+", " ", "".join(c for c in s if not unicodedata.combining(c))).strip()
+        return re.sub(r" +", " ", GENDER.sub(" ", s)).strip()
+    company = norm(company)
+    return f"{norm(title)}|{company}" if company else None
+
+
+def prefilter(offers, db, log=None):
     excl = [w.lower() for w in CFG.get("exclude_title_words", [])]
-    kept, seen = [], set()
+    kept, seen, cross = [], set(), 0
+    # Postes déjà connus -> sources où on les a vus. Les anciennes empreintes (sans « source: ») sont
+    # ignorées : on ne sait pas d'où elles viennent.
+    known = {}
+    for fp_, title, company in db.execute("SELECT fp, title, company FROM offers"):
+        if ":" in fp_ and (k := same_job_key(title, company)):
+            known.setdefault(k, set()).add(fp_.split(":", 1)[0])
     for o in offers:
         fp = fingerprint(o)
         # L'URL sert aussi de clé : elle reconnaît les offres enregistrées avec l'ancienne empreinte
@@ -156,9 +193,20 @@ def prefilter(offers, db):
             continue
         if any(w in o["title"].lower() for w in excl):
             continue
+        # Même poste (titre + entreprise) déjà vu via une AUTRE source : on garde le premier, qui vient
+        # en général de France Travail avec sa description complète. Deux offres de la même source aux ids
+        # différents restent distinctes (homonymes).
+        k = same_job_key(o["title"], o["company"])
+        if k and known.get(k, set()) - {o["source"]}:
+            cross += 1
+            continue
+        if k:
+            known.setdefault(k, set()).add(o["source"])
         seen.add(fp)
         o["fp"] = fp
         kept.append(o)
+    if cross and log:
+        log(f"{cross} offre(s) en double entre sources ignorée(s)")
     return kept
 
 
@@ -176,6 +224,10 @@ def as_list(x):
     return [str(x)] if x else []
 
 
+NO_DESCRIPTION = ("(non disponible : seuls le titre, l'entreprise, le lieu et le contrat sont connus. "
+                  "Reste prudent dans la note et signale ce manque d'information dans « manques ».)")
+
+
 def score_offer(o):
     prompt = f"""<cv>{CV}</cv>
 <criteres>{CFG['criteria']}</criteres>
@@ -185,7 +237,7 @@ Entreprise: {o['company']}
 Lieu: {o['location']}
 Contrat: {o['contract']}
 Salaire: {o['salary']}
-Description: {o['description'][:3500]}
+Description: {o['description'][:3500] or NO_DESCRIPTION}
 </offre>
 
 Réponds uniquement avec un JSON:
@@ -284,15 +336,54 @@ que tu ne connais pas. Si l'entreprise n'est pas précisée, n'en invente pas le
 
 
 # ---------- 4. Pipeline ----------
-def run(log=print, on_offer=None):
-    """Récupère, filtre et score les nouvelles offres. Retourne la liste des offres scorées."""
-    db = init_db()
-    raw = fetch_france_travail(log) + fetch_adzuna()
-    todo = prefilter(raw, db)[: CFG.get("max_scored_per_run", 60)]
-    log(f"{len(raw)} offres récupérées, {len(todo)} nouvelles à scorer")
+SOURCE_NAMES = {"france_travail": "France Travail", "linkedin": "LinkedIn", "hellowork": "HelloWork",
+                "adzuna": "Adzuna"}
 
-    scored = []
-    for i, o in enumerate(todo, 1):
+
+def interleave(offers):
+    """Alterne les sources (FT1, LinkedIn1, HelloWork1, FT2…) en gardant l'ordre propre à chaque source,
+    pour que les résultats d'une recherche arrivent mélangés."""
+    queues = {}
+    for o in offers:
+        queues.setdefault(o["source"], []).append(o)
+    out = []
+    for i in range(max((len(q) for q in queues.values()), default=0)):
+        out += [q[i] for q in queues.values() if i < len(q)]
+    return out
+
+
+def run(log=print, on_offer=None):
+    """Récupère, filtre et score les nouvelles offres, jusqu'à max_scored_per_run offres PAR SOURCE.
+    Retourne la liste des offres scorées."""
+    db = init_db()
+    raw = fetch_france_travail(log) + fetch_adzuna() + fetch_email_alerts(log)
+    todo = prefilter(raw, db, log)
+    per_source = CFG.get("max_scored_per_run", 60)
+    counts = Counter(o["source"] for o in todo)
+    target = sum(min(per_source, n) for n in counts.values())  # pour la barre de progression
+    detail = ", ".join(f"{SOURCE_NAMES.get(k, k)} {n}" for k, n in counts.items())
+    log(f"{len(raw)} offres récupérées, {len(todo)} nouvelles ({detail or 'aucune'}) : "
+        f"jusqu'à {per_source} notées par plateforme")
+
+    scored, fetch_description, missing, expired, deferred = [], None, 0, 0, 0
+    attempts = Counter()  # offres envoyées à l'IA, par source (une offre expirée ou reportée ne compte pas)
+    for o in interleave(todo):
+        if attempts[o["source"]] >= per_source:
+            continue
+        if not o.get("description") and o["source"] in ("linkedin", "hellowork"):
+            if fetch_description is None:  # offres issues des alertes email : alerts est déjà importé
+                import alerts
+                fetch_description = alerts.DescriptionFetcher(log)
+            desc = fetch_description(o)
+            if desc is alerts.EXPIRED:  # l'offre n'existe plus : inutile de la noter
+                expired += 1
+                continue
+            if desc is alerts.RETRY:  # page momentanément inaccessible : ni notée ni enregistrée,
+                deferred += 1         # elle sera reprise à la prochaine recherche (tant qu'elle est dans les alertes)
+                continue
+            o["description"] = desc
+            missing += not desc
+        attempts[o["source"]] += 1
         try:
             res = score_offer(o)
         except requests.ConnectionError:
@@ -315,8 +406,15 @@ def run(log=print, on_offer=None):
         db.commit()
         scored.append(o)
         if on_offer:
-            on_offer(i, len(todo), o)
+            on_offer(len(scored), target, o)
         time.sleep(CFG["llm"].get("delay_seconds", 4))  # respecte les quotas gratuits
+    if expired:
+        log(f"{expired} offre(s) d'alertes email expirée(s), non notée(s)")
+    if deferred:
+        log(f"{deferred} offre(s) d'alertes email reportée(s) à la prochaine recherche (page momentanément "
+            "inaccessible)")
+    if missing:
+        log(f"{missing} offre(s) d'alertes email notée(s) sans description reconnue sur la page")
     return scored
 
 

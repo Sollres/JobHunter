@@ -45,14 +45,16 @@ export default function Run({ config, checks, checking, onRecheck, goSettings, o
 
   const running = state === 'running'
   const blocked = checks && (checks.ft.state === 'bad' || checks.llm.state === 'bad')
+  const imapDown = !blocked && checks?.imap?.state === 'bad' // n'empêche pas la recherche : France Travail continue
+  const sources = config?.email_alerts_enabled ? 'France Travail et de tes alertes email LinkedIn / HelloWork' : 'France Travail' 
   return (
     <>
       <h1>Lancer une recherche</h1>
-      <p className="sub">Récupère les nouvelles offres France Travail, puis l'IA les note selon ton CV et tes critères.</p>
+      <p className="sub">Récupère les nouvelles offres {sources}, puis l'IA les note selon ton CV et tes critères.</p>
       <div className="panel">
         <div className="row">
           <div className="f">
-            <label htmlFor="nmax">Offres max à analyser</label>
+            <label htmlFor="nmax">Offres max à analyser par plateforme</label>
             <input id="nmax" type="number" min="1" max="300" value={max} disabled={running}
               onChange={(e) => setMax(Number(e.target.value))} />
           </div>
@@ -70,6 +72,7 @@ export default function Run({ config, checks, checking, onRecheck, goSettings, o
           <div className="pre">
             <Checks checks={checks} loading={checking} onRecheck={onRecheck} />
             {blocked && <p className="hint">Corrige les points en rouge pour lancer une recherche. <button className="lnk" onClick={goSettings}>Ouvrir les Réglages</button></p>}
+            {imapDown && <p className="hint">La boîte mail ne répond pas : la recherche se fera sans tes alertes email. <button className="lnk" onClick={goSettings}>Ouvrir les Réglages</button></p>}
           </div>
         )}
         {running && (

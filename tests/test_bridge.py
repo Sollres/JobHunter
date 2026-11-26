@@ -68,11 +68,12 @@ class Bridge(unittest.TestCase):
         with open(os.path.join(ROOT, "config.yaml"), encoding="utf-8") as f:
             cfg = yaml.safe_load(f)
         cfg["llm"].update(base_url=base, model=model)
+        cfg["email_alerts"] = {"enabled": False}  # jamais la vraie boîte mail, quels que soient tes réglages
         with open(os.path.join(self.home, "config.yaml"), "w", encoding="utf-8") as f:
             yaml.safe_dump(cfg, f, allow_unicode=True)
 
     def bridge(self, *args, stdin=None):
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("FT_", "LLM_API"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("FT_", "LLM_API", "IMAP_"))}
         env["JOBHUNTER_HOME"] = self.home
         r = subprocess.run([sys.executable, os.path.join(ROOT, "bridge.py"), *args], input=stdin, text=True,
                            capture_output=True, env=env, cwd=self.home)
@@ -89,7 +90,7 @@ class Bridge(unittest.TestCase):
         return [json.loads(line) for line in raw.strip().splitlines()]
 
     def bridge_raw(self, *args, stdin=None):
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("FT_", "LLM_API"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("FT_", "LLM_API", "IMAP_"))}
         env["JOBHUNTER_HOME"] = self.home
         r = subprocess.run([sys.executable, os.path.join(ROOT, "bridge.py"), *args], input=stdin, text=True,
                            capture_output=True, env=env, cwd=self.home, encoding="utf-8")
@@ -141,6 +142,32 @@ class Bridge(unittest.TestCase):
         self.assertEqual(c["llm"]["state"], "ok")
         self.assertEqual(c["ft"]["state"], "bad")
         self.assertIn("manquants", c["ft"]["message"])
+
+    def test_source_deduite_de_l_empreinte(self):
+        self.seed(fp="linkedin:4494")
+        self.seed(fp="ancienne offre|acme")
+        _, offers = self.bridge("offers")
+        self.assertEqual(sorted(o["source"] for o in offers), ["", "linkedin"])
+        self.assertEqual(self.bridge("offer", "linkedin:4494")[1]["source"], "linkedin")
+
+    def test_check_imap_desactive_par_defaut(self):
+        _, c = self.bridge("check")
+        self.assertEqual(c["imap"]["state"], "off")
+
+    def test_check_imap_active_sans_identifiants(self):
+        _, cfg = self.save(email_alerts_enabled=True)
+        self.assertTrue(cfg["email_alerts_enabled"])
+        _, c = self.bridge("check")
+        self.assertEqual(c["imap"]["state"], "bad")
+        self.assertIn("manquants", c["imap"]["message"])
+
+    def test_mot_de_passe_imap_jamais_renvoye(self):
+        raw, cfg = self.save(imap_user="moi@example.com", imap_password="abcd efgh ijkl mnop")
+        self.assertEqual(cfg["imap_user"], "moi@example.com")
+        self.assertTrue(cfg["imap_password_set"])
+        self.assertNotIn("abcd efgh", raw)
+        self.assertNotIn("abcd efgh", self.bridge("config-get")[0])
+        self.assertIn("abcd efgh ijkl mnop", self.env_text())
 
     def test_check_modele_introuvable(self):
         self.set_llm(f"http://127.0.0.1:{self.port}/v1", "inconnu:1b")
